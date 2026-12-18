@@ -4144,5 +4144,110 @@
     "cat": "EMOTE",
     "tag": "OB55",
     "name_pt": "Vitrine de Frifinhas"
+  },
+  {
+    "id": "909056001",
+    "icon": "Icon_Emote_Silverblade_Follow",
+    "rare": "RED",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056002",
+    "icon": "Icon_Emote_Silverblade",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056003",
+    "icon": "Icon_Emote_Nightparty_Flow",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056004",
+    "icon": "Icon_Emote_Nightparty_Lantern",
+    "rare": "PURPLE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056005",
+    "icon": "Icon_Emote_Tenth_Special_Camera",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056007",
+    "icon": "Icon_Emote_Watch_Time",
+    "rare": "BLUE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056008",
+    "icon": "Icon_Emote_Valentine27_Duo_Freezing",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056009",
+    "icon": "Icon_Emote_Aquarius27",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056010",
+    "icon": "Icon_Emote_Bonestyle",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056011",
+    "icon": "Icon_Emote_RANK2027_BR_Info",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056012",
+    "icon": "Icon_Emote_VN27_Redenvelope",
+    "rare": "PURPLE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056013",
+    "icon": "Icon_Emote_VNSit_Freezing",
+    "rare": "PURPLE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056014",
+    "icon": "Icon_Emote_Rankreward27",
+    "rare": "PURPLE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056015",
+    "icon": "Icon_Emote_RANK2027_CS_Info",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
+  },
+  {
+    "id": "909056016",
+    "icon": "Icon_Emote_Cricket28_CT",
+    "rare": "ORANGE",
+    "cat": "EMOTE",
+    "tag": "OB56"
   }
 ]
