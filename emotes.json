@@ -4146,6 +4146,14 @@
     "name_pt": "Vitrine de Frifinhas"
   },
   {
+    "id": "909055016",
+    "name": "Dance Band",
+    "icon": "Icon_Emote_Dancegroup_Leading",
+    "rare": "RED",
+    "cat": "EMOTE",
+    "tag": "OB55"
+  },
+  {
     "id": "909056001",
     "icon": "Icon_Emote_Silverblade_Follow",
     "rare": "RED",
