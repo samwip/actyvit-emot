@@ -1,263 +1,381 @@
-'use strict';
-require('dotenv').config();
-const crypto = require('node:crypto');
-const path = require('node:path');
-const express = require('express');
-const {
-  Client, GatewayIntentBits, Events, REST, Routes,
-  SlashCommandBuilder, PermissionFlagsBits,
-} = require('discord.js');
-const { createStore } = require('./store');
-
-const requiredEnv = [
-  'BOT_TOKEN', 'DISCORD_GUILD_ID',
-  'ACTIVITY_CLIENT_ID', 'ACTIVITY_CLIENT_SECRET',
-];
-for (const name of requiredEnv) {
-  if (!process.env[name]) {
-    console.error(`Variável de ambiente ausente: ${name}`);
-    process.exit(1);
-  }
-}
-
-const UPSTREAM_BASE = (process.env.UPSTREAM_EMOTE_API || 'https://emotewip2.squareweb.app').replace(/\/+$/, '');
-const WEB_REDIRECT_URI = process.env.DISCORD_WEB_REDIRECT_URI || 'https://samwip.github.io/actyvit-emot/';
-const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'https://samwip.github.io').split(',').map((x) => x.trim()).filter(Boolean));
-const REGIONS = ['BD', 'BR', 'PK', 'ID', 'ME'];
-const DEFAULT_REGION = 'BR';
-const ACCESS_STORE_PATH = process.env.ACCESS_STORE_PATH || path.join(__dirname, 'data', 'access.json');
-const store = createStore(ACCESS_STORE_PATH);
-const app = express();
-app.disable('x-powered-by');
-app.use(express.json({ limit: '32kb' }));
-
-app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  let discordOrigin = false;
-  if (origin) {
-    try { discordOrigin = /(^|\.)discordsays\.com$/i.test(new URL(origin).hostname); } catch { /* origem inválida */ }
-  }
-  if (origin && (ALLOWED_ORIGINS.has(origin) || discordOrigin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  }
-  if (req.method === 'OPTIONS') return res.sendStatus(204);
-  return next();
-});
-
-const tokenCache = new Map();
-async function discordUserId(req) {
-  const authorization = req.get('Authorization') || '';
-  if (!authorization.startsWith('Bearer ')) return null;
-  const token = authorization.slice(7).trim();
-  if (!token) return null;
-  const fingerprint = crypto.createHash('sha256').update(token).digest('hex');
-  const cached = tokenCache.get(fingerprint);
-  if (cached && cached.expiresAt > Date.now()) return cached.userId;
-  try {
-    const response = await fetch('https://discord.com/api/v10/users/@me', {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) return null;
-    const userId = String((await response.json()).id || '');
-    if (!/^\d+$/.test(userId)) return null;
-    tokenCache.set(fingerprint, { userId, expiresAt: Date.now() + 60_000 });
-    return userId;
-  } catch { return null; }
-}
-async function requireDiscordUser(req, res) {
-  const userId = await discordUserId(req);
-  if (!userId) {
-    res.status(401).json({ error: 'Faça login com o Discord.' });
-    return null;
-  }
-  return userId;
-}
-function jsonFromResponse(response, text) {
-  try { return JSON.parse(text); } catch { return { message: text.slice(0, 400) }; }
-}
-
-app.get('/health', (_req, res) => res.json({ ok: true, service: 'beyond-emote-control' }));
-app.get('/', (_req, res) => res.type('text/plain').send('BEYOND EMOTE control service online'));
-
-app.post('/oauth/token', async (req, res) => {
-  const { code, flow } = req.body || {};
-  if (!code || !['activity', 'web'].includes(flow)) return res.status(400).json({ error: 'Código OAuth ou fluxo ausente.' });
-  const form = new URLSearchParams({
-    client_id: process.env.ACTIVITY_CLIENT_ID,
-    client_secret: process.env.ACTIVITY_CLIENT_SECRET,
-    grant_type: 'authorization_code',
-    code: String(code),
-  });
-  if (flow === 'web') {
-    form.set('redirect_uri', WEB_REDIRECT_URI);
-    const verifier = String(req.body.code_verifier || '');
-    if (verifier.length < 43 || verifier.length > 128) return res.status(400).json({ error: 'Verificador OAuth inválido.' });
-    form.set('code_verifier', verifier);
-  }
-  try {
-    const response = await fetch('https://discord.com/api/v10/oauth2/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form,
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.access_token) return res.status(401).json({ error: 'O Discord recusou o login.' });
-    return res.json({ access_token: data.access_token, token_type: data.token_type || 'Bearer' });
-  } catch {
-    return res.status(502).json({ error: 'Não foi possível validar o login com o Discord agora.' });
-  }
-});
-
-app.get('/access/status', async (req, res) => {
-  const userId = await requireDiscordUser(req, res);
-  if (!userId) return;
-  try { return res.json(await store.status(userId)); }
-  catch (error) { console.error('access status:', error.message); return res.status(500).json({ error: 'Não foi possível consultar o acesso.' }); }
-});
-
-app.post('/access/redeem', async (req, res) => {
-  const userId = await requireDiscordUser(req, res);
-  if (!userId) return;
-  const code = String((req.body || {}).code || '').trim();
-  if (code.length < 12 || code.length > 40) return res.status(400).json({ error: 'Código inválido.' });
-  try {
-    const result = await store.redeem(userId, code);
-    if (!result.ok) return res.status(result.status).json({ error: result.error });
-    return res.json({ success: true, message: result.message, access: result.access });
-  } catch (error) { console.error('redeem:', error.message); return res.status(500).json({ error: 'Não foi possível resgatar o código.' }); }
-});
-
-app.get('/regions', (_req, res) => res.json({ regions: REGIONS, default: DEFAULT_REGION }));
-
-app.get('/popular', async (req, res) => {
-  const limit = Math.min(20, Math.max(1, Number.parseInt(req.query.limit || '20', 10) || 20));
-  try { return res.json(await store.popularity(limit)); }
-  catch (error) { console.error('popular:', error.message); return res.status(500).json({ error: 'Não foi possível carregar o ranking.' }); }
-});
-
-app.post('/emote', async (req, res) => {
-  const userId = await requireDiscordUser(req, res);
-  if (!userId) return;
-  const body = req.body || {};
-  const teamCode = String(body.tc || '').trim();
-  const emoteId = String(body.emote_id || '').trim();
-  const uids = Array.from({ length: 6 }, (_, i) => String(body[`uid${i + 1}`] || '').trim()).filter(Boolean);
-  if (!/^\d{1,24}$/.test(teamCode)) return res.status(400).json({ error: 'Código da equipe inválido.' });
-  if (!/^\d+$/.test(emoteId)) return res.status(400).json({ error: 'ID do emote inválido.' });
-  const region = String(body.region || DEFAULT_REGION).trim().toUpperCase();
-  if (!REGIONS.includes(region)) return res.status(400).json({ error: `Região inválida. Use: ${REGIONS.join(', ')}.` });
-  if (!uids.length || uids.some((uid) => !/^\d{1,24}$/.test(uid))) return res.status(400).json({ error: 'Informe de 1 a 6 UIDs numéricos válidos.' });
-
-  try {
-    const statusResponse = await fetch(`${UPSTREAM_BASE}/status`, { signal: AbortSignal.timeout(6000) });
-    const statusText = await statusResponse.text();
-    const statusData = jsonFromResponse(statusResponse, statusText);
-    if (!statusResponse.ok || statusData.online_writer === false) return res.status(503).json({ error: 'A API de emotes ou o bot do jogo está desconectado.' });
-  } catch {
-    return res.status(503).json({ error: 'A API de emotes está indisponível.' });
-  }
-
-  let reservation;
-  try { reservation = await store.reserve(userId, emoteId); }
-  catch (error) { console.error('reserve:', error.message); return res.status(500).json({ error: 'Não foi possível verificar sua cota.' }); }
-  if (reservation.limited) {
-    return res.status(402).json({
-      code: 'FREE_LIMIT_REACHED',
-      message: 'Você usou seus 5 pedidos grátis desta semana. Resgate um código para continuar.',
-      access: reservation.access,
-    });
-  }
-
-  try {
-    const url = new URL(`${UPSTREAM_BASE}/emote`);
-    url.searchParams.set('tc', teamCode);
-    url.searchParams.set('emote_id', emoteId);
-    url.searchParams.set('region', region.toLowerCase());
-    uids.forEach((uid, index) => url.searchParams.set(`uid${index + 1}`, uid));
-    const upstream = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-    const upstreamText = await upstream.text();
-    const upstreamData = jsonFromResponse(upstream, upstreamText);
-    if (!upstream.ok || upstreamData.status === 'error') {
-      await store.finish(reservation.requestId, false);
-      return res.status(502).json({ error: upstreamData.message || 'A API de emotes recusou o pedido.', access: await store.status(userId) });
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="BEYOND EMOTE — uma coleção para descobrir, escolher e pedir emotes do Free Fire.">
+  <title>BEYOND EMOTE — Catálogo de emotes</title>
+  <style>
+    :root{color-scheme:dark;--pad:clamp(16px,4vw,40px);--bg:#000;--card:#1d1d1f;--text:#f5f5f7;--sub:#98989d;--line:#424245;--fill:rgba(118,118,128,.24);--glass:rgba(0,0,0,.72);--blue:#2997ff;--blue-h:#409cff;--green:#30d158;--red:#ff453a;--shadow:0 0 0 1px rgba(255,255,255,.06);--shadow-h:0 18px 44px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.1);--font:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Inter,"Segoe UI",system-ui,sans-serif}
+    *{box-sizing:border-box}[hidden]{display:none!important}
+    html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+    body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:15px/1.47 var(--font);letter-spacing:-.011em;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+    button,input,select{font:inherit;color:inherit;letter-spacing:inherit}button{cursor:pointer}img{-webkit-user-drag:none;user-select:none}
+    :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+    .shell{max-width:none;padding:0}main{max-width:1200px;margin:0 auto;padding:0 var(--pad) 90px}
+    header{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;height:52px;padding:0 max(var(--pad),calc((100vw - 1200px)/2 + var(--pad)));background:var(--glass);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid rgba(128,128,128,.18)}
+    .brand{display:flex;align-items:baseline;gap:7px}.brand-text{font-size:19px;font-weight:600;letter-spacing:-.03em}.brand-sub{color:var(--sub);font-size:15px}.top-note{display:none}
+    .page-intro{padding:76px 0 44px;text-align:center}.kicker{margin:0 0 12px;color:var(--sub);font-size:15px;font-weight:600}.page-intro h1{margin:0;font-size:clamp(40px,7.2vw,76px);line-height:1.04;letter-spacing:-.04em;font-weight:700}.lede{max-width:560px;margin:18px auto 0;color:var(--sub);font-size:clamp(17px,2.2vw,21px);line-height:1.38;letter-spacing:-.015em}.count{margin:20px 0 0;color:var(--sub);font-size:14px}.count strong{color:var(--text);font-weight:600}
+    .account-button,.submit{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 18px;border:0;border-radius:980px;background:var(--blue);color:#fff;font-size:14px;font-weight:500;letter-spacing:-.01em;text-decoration:none;white-space:nowrap;transition:background .2s,transform .2s,opacity .2s}
+    .account-button:hover,.submit:hover{background:var(--blue-h)}.account-button:active,.submit:active{transform:scale(.97)}.account-button:disabled,.submit:disabled{opacity:.4;cursor:not-allowed}
+    .account-button.secondary,#redeemToggle{background:var(--fill);color:var(--text)}.account-button.secondary:hover,#redeemToggle:hover{background:rgba(118,118,128,.2)}
+    .account-strip{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 14px;padding:14px 18px;border-radius:18px;background:var(--card);box-shadow:var(--shadow)}.account-copy,.account-actions{display:flex;align-items:center;gap:12px;min-width:0}.account-copy{font-size:14px;font-weight:500}
+    .account-pulse{width:8px;height:8px;flex:none;border-radius:50%;background:var(--line)}.account-pulse.ok{background:#34c759}.account-pulse.bad{background:#ff453a}
+    .quota-wrap{display:flex;flex-direction:column;gap:6px;min-width:170px}.quota-label{color:var(--sub);font-size:12px;white-space:nowrap}.quota-bar{height:4px;border-radius:2px;background:var(--fill);overflow:hidden}.quota-bar i{display:block;height:100%;width:0;border-radius:2px;background:var(--blue);transition:width .5s cubic-bezier(.25,.1,.25,1),background .3s}.quota-bar[data-level=low] i{background:#ff9f0a}.quota-bar[data-level=empty] i{background:#ff453a}.quota-bar[data-level=paid] i{background:#34c759}
+    .redeem-strip{display:grid;grid-template-columns:minmax(180px,1fr) minmax(180px,260px) auto;gap:12px;align-items:center;margin:0 0 14px;padding:16px 18px;border-radius:18px;background:var(--card);box-shadow:var(--shadow)}.redeem-strip>div{display:flex;flex-direction:column}.redeem-strip strong{font-size:14px;font-weight:600}.redeem-strip>div span{color:var(--sub);font-size:12px}.redeem-strip input{height:40px;width:100%;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:transparent;outline:none;letter-spacing:.04em}.redeem-strip input:focus,.field input:focus{border-color:var(--blue);box-shadow:0 0 0 4px rgba(0,113,227,.2)}.redeem-message{grid-column:1/-1;color:var(--green);font-size:13px}.redeem-message.error{color:var(--red)}
+    .toolbar{position:static;display:grid;grid-template-columns:minmax(220px,1fr) auto;gap:10px;padding:0;background:none;backdrop-filter:none}.search-wrap{display:flex;align-items:center;gap:10px;height:46px;padding:0 16px;border-radius:12px;background:var(--fill);color:var(--sub)}.search-wrap:focus-within{box-shadow:0 0 0 4px rgba(0,113,227,.25)}.search{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:transparent;font-size:16px}.search::placeholder{color:var(--sub)}
+    .version-control{display:flex;align-items:center;gap:8px;height:46px;padding:0 8px 0 16px;border-radius:12px;background:var(--fill);color:var(--sub);font-size:13px;white-space:nowrap}select{border:0;outline:0;background:transparent;color:var(--text);font-size:14px;font-weight:500;cursor:pointer;height:36px;max-width:150px}
+    .filter-row{display:flex;align-items:center;gap:12px;margin:16px 0 0;padding:0 0 8px}.filter-label{flex:none;color:var(--sub);font-size:13px}.filters{display:flex;flex-wrap:wrap;gap:8px}.chip{padding:7px 14px;border:0;border-radius:980px;background:var(--fill);color:var(--text);font-size:13px;font-weight:500;transition:background .2s,color .2s}.chip:hover{background:rgba(118,118,128,.22)}.chip.active{background:var(--text);color:var(--bg)}
+    .top-strip{margin:44px 0 0}.top-head,.gallery-heading{display:flex;align-items:baseline;justify-content:space-between;gap:16px}.top-head h2,.gallery-heading h2{margin:0;font-size:26px;line-height:1.15;font-weight:700;letter-spacing:-.03em}.top-head span{display:none}.gallery-heading{margin:44px 0 18px}.top-head{margin-bottom:16px}.gallery-controls{display:flex;align-items:center;gap:14px}.gallery-heading .sort-control{height:38px;padding:0 6px 0 14px}.gallery-heading .sort-control select{height:30px}.sort-note{color:var(--sub);font-size:13px}
+    .top-list{display:flex;gap:12px;overflow-x:auto;padding:4px 2px 14px;scroll-snap-type:x proximity;scrollbar-width:none}.top-list::-webkit-scrollbar{display:none}.top-card{flex:none;scroll-snap-align:start;display:flex;align-items:center;gap:12px;min-width:220px;padding:12px 18px 12px 12px;border:0;border-radius:18px;background:var(--card);box-shadow:var(--shadow);text-align:left;transition:transform .3s cubic-bezier(.25,.1,.25,1),box-shadow .3s}.top-card:hover{transform:translateY(-3px);box-shadow:var(--shadow-h)}.top-card img{width:56px;height:56px;flex:none;border-radius:12px;background:var(--fill);object-fit:contain}.top-rank{flex:none;width:14px;color:var(--sub);font-size:13px;font-weight:600}.top-info{min-width:0;display:flex;flex-direction:column}.top-info strong{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600}.top-info small{color:var(--sub);font-size:12px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:16px}
+    .card{--rc:#8e8e93;position:relative;min-width:0;overflow:hidden;padding:12px 12px 14px;border:0;border-radius:22px;background:var(--card);box-shadow:var(--shadow);text-align:left;transition:transform .35s cubic-bezier(.25,.1,.25,1),box-shadow .35s cubic-bezier(.25,.1,.25,1)}
+    .card:hover{transform:translateY(-5px);box-shadow:var(--shadow-h)}.card:active{transform:scale(.98)}
+    .art{display:grid;place-items:center;aspect-ratio:1;overflow:hidden;border-radius:16px;background:radial-gradient(circle at 50% 110%,color-mix(in srgb,var(--rc) 20%,transparent),transparent 72%),var(--fill)}.art img{width:100%;height:100%;object-fit:contain;transition:transform .45s cubic-bezier(.25,.1,.25,1)}.card:hover .art img{transform:scale(1.07)}.art .fallback{font-size:38px;opacity:.4}
+    .emote-name{margin:12px 2px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:600;letter-spacing:-.015em}
+    .meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 2px;color:var(--sub);font-size:12px}.rarity{display:inline-flex;align-items:center;gap:6px}.rarity:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--rarity,#8e8e93)}
+    .tag-pill,.new-badge,.popular-count{padding:1px 8px;border-radius:980px;background:var(--fill);color:var(--sub);font-size:11px;white-space:nowrap}.new-badge{background:var(--blue);color:#fff;font-weight:600}.popular-count{color:var(--blue)}.id{margin-left:auto;font-size:11px;font-variant-numeric:tabular-nums;opacity:.7}
+    .empty,.loading{grid-column:1/-1;padding:70px 16px;color:var(--sub);text-align:center}.load-error{grid-column:1/-1;padding:18px;border-radius:16px;background:rgba(255,69,58,.1);color:var(--red)}
+    .shade{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.42);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}.shade.open{display:flex}
+    .modal{width:min(480px,100%);max-height:calc(100vh - 32px);overflow:auto;border-radius:24px;background:var(--card);box-shadow:0 30px 90px rgba(0,0,0,.35);animation:modalIn .3s cubic-bezier(.25,.1,.25,1)}@keyframes modalIn{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
+    .modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px 6px 24px}.modal-head strong{font-size:17px;font-weight:600;letter-spacing:-.02em}.close{display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:50%;background:var(--fill);color:var(--sub);font-size:20px;line-height:1}.close:hover{background:rgba(118,118,128,.22)}
+    .selected{display:flex;align-items:center;gap:16px;padding:12px 24px 6px}.selected-art{width:76px;height:76px;flex:none;border-radius:18px;background:var(--fill);object-fit:contain}.selected h2{margin:0 0 2px;font-size:22px;letter-spacing:-.03em}.selected p{margin:0;color:var(--sub);font-size:13px}
+    .form{padding:14px 24px 24px}.field{margin:0 0 14px}.field label{display:block;margin:0 0 6px;color:var(--sub);font-size:13px;font-weight:500}.field input{width:100%;height:48px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:transparent;outline:none;font-size:16px}.help{margin:6px 0 0;color:var(--sub);font-size:12px}
+    .player-extra{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end}.remove-player{width:44px;height:48px;margin-bottom:14px;border:0;border-radius:12px;background:var(--fill);color:var(--red);font-size:18px}
+    .add-player{display:block;margin:2px 0 4px;padding:6px 0;border:0;background:none;color:var(--blue);font-size:14px;font-weight:500}.add-player span{color:var(--sub);font-weight:400}.add-player:disabled{opacity:.4}
+    .submit{width:100%;height:50px;margin-top:14px;font-size:17px}
+    .result{display:none;margin-top:14px;padding:12px 14px;border-radius:12px;font-size:13px;overflow-wrap:anywhere}.result.show{display:block}.result.good{background:rgba(52,199,89,.14);color:var(--green)}.result.bad{background:rgba(255,69,58,.12);color:var(--red)}
+    .ownership-notice{display:flex;gap:10px;margin:0 0 16px;padding:12px 14px;border-radius:12px;background:var(--fill);color:var(--sub);font-size:13px;line-height:1.45}.ownership-notice .notice-icon{flex:none}.ownership-notice strong{color:var(--text);font-weight:600}
+    .buy-panel{margin:0 0 16px;padding:16px;border-radius:16px;background:rgba(0,113,227,.09);color:var(--sub);font-size:13px;line-height:1.5}.buy-panel strong{display:block;margin-bottom:2px;color:var(--text);font-size:16px;font-weight:600}.buy-panel .buy-link{width:100%;height:44px;margin-top:12px;font-size:15px}.buy-panel small{display:block;margin-top:10px;text-align:center;font-size:12px}
+    .fineprint{margin:14px 0 0;color:var(--sub);font-size:12px;text-align:center}.link-btn{display:block;margin:8px auto 0;padding:4px;border:0;background:none;color:var(--blue);font-size:13px}
+    .success-view{padding:34px 24px 26px;text-align:center}.success-check{display:grid;place-items:center;width:68px;height:68px;margin:0 auto 18px;border-radius:50%;background:#34c759;color:#fff;font-size:34px;animation:popIn .4s cubic-bezier(.2,1.4,.4,1)}@keyframes popIn{from{transform:scale(.5);opacity:0}to{transform:none;opacity:1}}.success-view h3{margin:0;font-size:28px;letter-spacing:-.035em}.success-name{margin:4px 0 12px;color:var(--sub);font-size:15px}.success-msg{margin:0;font-size:14px;overflow-wrap:anywhere}.success-info{margin:6px 0 0;color:var(--sub);font-size:13px}.success-actions{display:grid;gap:10px;margin-top:26px}.success-actions .submit{margin-top:0}.success-actions .account-button{width:100%;height:46px;font-size:15px}
+    .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);display:none;z-index:30;padding:11px 18px;border-radius:980px;background:var(--text);color:var(--bg);font-size:13px}.toast.show{display:block}
+    @media(max-width:760px){.account-strip{flex-direction:column;align-items:stretch}.account-actions{flex-wrap:wrap}.quota-wrap{flex:1}.redeem-strip{grid-template-columns:1fr auto}.redeem-strip>div{grid-column:1/-1}.page-intro{padding:52px 0 32px}}
+    @media(max-width:640px){.toolbar{grid-template-columns:1fr}.version-control{justify-content:space-between}select{max-width:none}.filter-row{display:block}.filter-label{display:block;margin-bottom:8px}.filters{flex-wrap:nowrap;overflow-x:auto;margin:0 calc(var(--pad)*-1);padding:0 var(--pad);scrollbar-width:none}.chip{flex:none;padding:9px 16px}.gallery-heading{flex-direction:column;align-items:flex-start;gap:10px}.gallery-controls{width:100%;justify-content:space-between}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.card{padding:9px 9px 12px;border-radius:18px}.art{border-radius:12px}.id{display:none}.top-card{min-width:200px}
+      .shade{align-items:flex-end;padding:0}.modal{width:100%;max-height:92vh;max-height:92dvh;border-radius:24px 24px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);animation:sheetUp .32s cubic-bezier(.25,.1,.25,1)}@keyframes sheetUp{from{transform:translateY(60px);opacity:.5}to{transform:none;opacity:1}}.modal:before{content:"";display:block;width:38px;height:5px;margin:8px auto 0;border-radius:3px;background:var(--line)}.modal-head{position:sticky;top:0;z-index:2;background:var(--card)}.close{width:36px;height:36px}.account-button{height:42px}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+    /* ===== Ajustes: topo enxuto, pílula flutuante, janela com destaque ===== */
+    main{padding-bottom:130px}.page-intro{padding:56px 0 30px}.page-intro h1{font-size:clamp(34px,5.6vw,58px)}.count{margin-top:12px}.sort-note{display:none}
+    .account-strip{position:fixed;right:16px;bottom:16px;z-index:15;display:flex;flex-direction:row;align-items:center;gap:10px;margin:0;max-width:calc(100vw - 32px);padding:8px 8px 8px 14px;border-radius:980px;background:var(--glass);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);box-shadow:0 8px 30px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.12)}
+    .account-copy{gap:0}.account-copy #accountStatus{display:none}.account-strip:has(.account-pulse.bad) #accountStatus{display:inline;max-width:150px;margin-left:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--red);font-size:12px}
+    .account-actions{flex-wrap:nowrap;gap:8px}.quota-wrap{flex:none;min-width:0;gap:4px}.quota-label{color:var(--text);font-size:12px;font-weight:500}.quota-bar{height:3px}.account-actions .account-button{height:30px;padding:0 13px;font-size:12px}
+    .redeem-strip{position:fixed;right:16px;bottom:72px;z-index:16;width:min(380px,calc(100vw - 32px));grid-template-columns:1fr auto;margin:0;box-shadow:0 20px 60px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.12)}.redeem-strip>div{grid-column:1/-1}
+    .selected p{color:var(--text);opacity:.75}#chosenId{color:var(--blue);font-weight:600;font-variant-numeric:tabular-nums}
+    .field label{color:var(--text);font-size:14px;font-weight:600}
+    .field input{height:54px;border:1.5px solid #5a5a60;border-radius:14px;background:#2c2c2e;font-size:18px;font-weight:500;letter-spacing:.02em}.field input::placeholder{color:#7c7c82;font-weight:400}
+    .field input:not(:placeholder-shown){border-color:rgba(41,151,255,.7);background:rgba(41,151,255,.1)}.field input:focus{border-color:var(--blue);background:#2c2c2e;box-shadow:0 0 0 4px rgba(41,151,255,.3)}
+    .ownership-notice{border:1px solid rgba(255,159,10,.4);background:rgba(255,159,10,.12);color:#ffd89b}.ownership-notice strong{color:#ffb840}
+    .result.show{padding:14px 16px;border:1px solid transparent;font-size:14px;font-weight:500}.result.good{border-color:rgba(48,209,88,.45)}.result.bad{border-color:rgba(255,69,58,.5)}.result.bad:before{content:"⚠ "}.result.good:before{content:"✓ "}
+    @media(max-width:640px){
+      .account-strip{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));max-width:none;justify-content:space-between;padding:8px 8px 8px 14px}.account-copy{flex:none}.account-actions{flex:1;justify-content:flex-end}.quota-wrap{margin-right:auto}
+      .redeem-strip{left:12px;right:12px;width:auto;bottom:calc(72px + env(safe-area-inset-bottom,0px))}.account-actions .account-button{height:34px}.page-intro{padding:40px 0 24px}
     }
-    await store.finish(reservation.requestId, true);
-    const access = await store.status(userId);
-    return res.json({
-      status: 'success',
-      message: 'Pedido enviado para a API de emotes.',
-      emote_id: emoteId,
-      region,
-      access,
-      free_use_counted: reservation.isFree,
+  .field select{width:100%;max-width:none;height:54px;padding:0 14px;border:1.5px solid #5a5a60;border-radius:14px;background:transparent;color:inherit;font:inherit}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand"><span class="brand-text">Beyond</span><span class="brand-sub">Emote</span></div>
+      <div class="top-note"><i class="online-dot"></i>FREE FIRE <span>·</span> EMOTES</div>
+    </header>
+    <main>
+      <section class="page-intro">
+        <h1>Escolha seu emote.</h1>
+        <p class="count"><strong id="total">—</strong> emotes disponíveis</p>
+      </section>
+      <section class="account-strip" aria-label="Conta e acesso">
+        <div class="account-copy"><span class="account-pulse" id="accountPulse"></span><span id="accountStatus">Conectando ao Discord...</span></div>
+        <div class="account-actions"><div class="quota-wrap"><span class="quota-label" id="quotaStatus">Verificando cota</span><div class="quota-bar" id="quotaBar" hidden><i id="quotaFill"></i></div></div><button class="account-button secondary" id="loginButton" type="button" hidden>Entrar com Discord</button><a class="account-button buy-link" id="buyButton" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar acesso</a><button class="account-button" id="redeemToggle" type="button">Resgatar</button></div>
+      </section>
+      <form class="redeem-strip" id="redeemForm" hidden>
+        <div><strong>Ativar 7 dias de acesso</strong><span>O código é vinculado à conta Discord conectada e só pode ser resgatado uma vez.</span></div>
+        <input id="redeemCode" autocomplete="one-time-code" maxlength="40" placeholder="BE-XXXX-XXXX-XXXX-XXXX" aria-label="Código de acesso" required>
+        <button class="account-button" type="submit" id="redeemButton">Resgatar</button>
+        <span class="redeem-message" id="redeemMessage" role="status"></span>
+      </form>
+      <section class="toolbar" aria-label="Busca, versão e ordenação">
+        <div class="search-wrap"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input class="search" id="search" type="search" placeholder="Buscar emotes por nome ou ID" autocomplete="off" aria-label="Buscar emotes"></div>
+        <label class="version-control">Versão<select id="versionFilter" aria-label="Filtrar pela versão do jogo"></select></label>
+      </section>
+      <div class="filter-row"><span class="filter-label">Raridade</span><div class="filters" id="filters" aria-label="Filtrar por raridade"></div></div>
+      <section class="top-strip" id="topStrip" hidden aria-label="Emotes mais usados"><div class="top-head"><h2>🔥 Mais usados</h2><span>TOP PEDIDOS</span></div><div class="top-list" id="topList"></div></section>
+      <div class="gallery-heading"><h2>Todos os emotes</h2><div class="gallery-controls"><label class="version-control sort-control">Ordenar<select id="sortOrder" aria-label="Ordenar emotes"><option value="recent">Mais recentes</option><option value="popular">Mais usados</option></select></label><span class="sort-note" id="latestVersionLabel">Versões recentes</span></div></div>
+      <section class="grid" id="grid" aria-live="polite"><div class="loading">Carregando catálogo…</div></section>
+    </main>
+  </div>
+  <div class="shade" id="shade" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <section class="modal">
+      <div class="modal-head"><strong id="modalTitle">Usar emote</strong><button class="close" id="close" aria-label="Fechar">×</button></div>
+      <div class="selected"><img class="selected-art" id="chosenImage" alt=""><div><h2 id="chosenName"></h2><p>ID do emote: <span id="chosenId"></span></p></div></div>
+      <form class="form" id="requestForm">
+        <div class="buy-panel" id="buyPanel" hidden><strong>Seus usos grátis acabaram</strong>Você usou todos os pedidos grátis desta semana. Compre um acesso na loja para continuar usando emotes sem limite.<a class="account-button buy-link" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer">Comprar na loja ↗</a><small>Depois de comprar, use “Resgatar código” nesta página.</small></div>
+        <div class="ownership-notice"><span class="notice-icon">ⓘ</span><span><strong>Importante:</strong> para conseguir ver o emote sendo usado dentro do jogo, você precisa tê-lo baixado.</span></div>
+        <div class="field"><label for="region">Região</label><select id="region" name="region"><option value="BR">Brasil (BR)</option><option value="BD">Bangladesh (BD)</option><option value="PK">Paquistão (PK)</option><option value="ID">Indonésia (ID)</option><option value="ME">Oriente Médio (ME)</option></select><p class="help">Escolha a região do servidor em que a sua conta joga.</p></div>
+        <div class="field"><label for="team">Código da equipe</label><input id="team" name="tc" inputmode="numeric" pattern="[0-9]+" maxlength="24" placeholder="Ex.: 2088398" required><p class="help">Código da equipe em que o bot deve entrar.</p></div>
+        <div class="field"><label for="player-1">UID do jogador 1</label><input class="player-input" id="player-1" name="uid1" inputmode="numeric" pattern="[0-9]+" maxlength="24" placeholder="Ex.: 3588937037" required><p class="help">Adicione até 6 UIDs. O bot entra uma vez no squad e envia o emote para cada jogador.</p></div>
+        <div id="extraPlayers"></div>
+        <button class="add-player" id="addPlayer" type="button">＋ Adicionar jogador <span>(1/6)</span></button>
+        <button class="submit" id="submit" type="submit">Usar emote <span aria-hidden="true">↗</span></button>
+        <div class="result" id="result" role="status"></div>
+        <p class="fineprint">O pedido usa os dados informados. Não envie senha da sua conta.</p>
+        <button class="link-btn" id="clearSaved" type="button" hidden>Limpar dados salvos neste aparelho</button>
+      </form>
+      <div class="success-view" id="successView" hidden>
+        <div class="success-check" aria-hidden="true">✓</div>
+        <h3>Emote enviado!</h3>
+        <p class="success-name" id="successName"></p>
+        <p class="success-msg" id="successMsg"></p>
+        <p class="success-info" id="successInfo"></p>
+        <div class="success-actions">
+          <button class="submit" id="useAgain" type="button">Usar de novo ↻</button>
+          <button class="account-button secondary" id="pickAnother" type="button">Escolher outro emote</button>
+          <a class="account-button buy-link" id="successBuy" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar mais acesso ↗</a>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module">
+    let activitySdk = null;
+    const STORE_URL = 'https://beyond.squareweb.app/?p=bot-de-emote';
+    const IS_DISCORD_ACTIVITY = /\.discordsays\.com$/i.test(window.location.hostname);
+    const DISCORD_CLIENT_ID = '1435243088930144306'; // ID público da Activity mostrada no Portal
+    const WEB_REDIRECT_URI = `${window.location.origin}${window.location.pathname}`;
+    const CONTROL_API_URL = 'https://beyond-emote-control.squareweb.app'; // altere se escolher outro subdomínio Square Cloud
+    const API_BASE = IS_DISCORD_ACTIVITY ? '/api' : CONTROL_API_URL;
+    const IMAGE_API = IS_DISCORD_ACTIVITY ? '/imagens/image/' : 'https://wipimagemitem.squareweb.app/image/';
+    const RARITY_LABEL = {GREEN:'Comum', BLUE:'Raro', PURPLE:'Épico', ORANGE:'Lendário', RED:'Mítico'};
+    const RARITY_COLOR = {GREEN:'#75d77b', BLUE:'#54a6ff', PURPLE:'#bd7aff', ORANGE:'#ffad55', RED:'#ff5574'};
+    const state = {all:[], rarity:'ALL', version:'ALL', sort:'recent', chosen:null, latestVersion:'', popularity:{}, limitReached:false, accessToken:sessionStorage.getItem('beyondEmoteToken')||'', discordUser:null, access:null};
+    const grid = document.querySelector('#grid'), filters = document.querySelector('#filters');
+    const imageUrl = id => IMAGE_API + encodeURIComponent(id);
+    const apiUrl = path => API_BASE + path;
+    function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+    function title(e){return e.name_pt || e.name || `Emote ${e.id}`}
+    function versionNumber(tag){return Number(String(tag||'').replace(/\D/g,''))||0}
+    async function apiRequest(path, options={}){
+      const headers = {'Accept':'application/json', ...(options.headers||{})};
+      if (state.accessToken) headers.Authorization = `Bearer ${state.accessToken}`;
+      if (options.body && !headers['Content-Type']) headers['Content-Type']='application/json';
+      const response=await fetch(apiUrl(path),{...options,headers});
+      const raw=await response.text();let data;try{data=JSON.parse(raw)}catch{data={error:raw.slice(0,400)}}
+      if(!response.ok)throw Object.assign(new Error(data.message||data.error||`HTTP ${response.status}`),{status:response.status,code:data.code,data});
+      return data;
+    }
+    function setAccount(message,kind=''){
+      document.querySelector('#accountStatus').textContent=message;document.querySelector('.account-strip').title=message;
+      const dot=document.querySelector('#accountPulse');dot.className='account-pulse'+(kind?' '+kind:'');
+    }
+    function isLimitReached(){
+      const a=state.access;
+      return !!(state.limitReached||(a&&!a.paid&&Number(a.free_remaining)<=0));
+    }
+    function updateLimitUI(){
+      const reached=isLimitReached();
+      document.querySelector('#buyButton').hidden=!reached;
+      document.querySelector('#buyPanel').hidden=!reached;
+      if(state.chosen||reached)document.querySelector('#submit').disabled=reached;
+    }
+    function updateQuotaBar(a){
+      const bar=document.querySelector('#quotaBar'),fill=document.querySelector('#quotaFill');
+      if(!a){bar.hidden=true;return}
+      bar.hidden=false;
+      if(a.paid){fill.style.width='100%';bar.dataset.level='paid';return}
+      const limit=Number(a.free_limit)||1,left=Math.max(0,Number(a.free_remaining)||0),pct=Math.round(left/limit*100);
+      fill.style.width=pct+'%';bar.dataset.level=left===0?'empty':(pct<=34?'low':'ok');
+    }
+    const SAVED_KEY='beyondEmoteSaved';
+    function loadSaved(){try{return JSON.parse(localStorage.getItem(SAVED_KEY)||'null')}catch{return null}}
+    function saveData(d){try{localStorage.setItem(SAVED_KEY,JSON.stringify(d))}catch{}}
+    function clearSavedData(){try{localStorage.removeItem(SAVED_KEY)}catch{}}
+    function applySaved(){
+      const saved=loadSaved(),btn=document.querySelector('#clearSaved');
+      if(!saved||!saved.tc){btn.hidden=true;return}
+      document.querySelector('#team').value=saved.tc;
+      if(saved.region&&[...document.querySelector('#region').options].some(o=>o.value===saved.region))document.querySelector('#region').value=saved.region;
+      const uids=Array.isArray(saved.uids)?saved.uids.slice(0,6):[];
+      document.querySelector('#player-1').value=uids[0]||'';
+      uids.slice(1).forEach(uid=>addPlayerField(uid,false));
+      btn.hidden=false;
+    }
+    function saveCurrentForm(payload){
+      const uids=[];for(let i=1;i<=6;i++)if(payload['uid'+i])uids.push(payload['uid'+i]);
+      saveData({tc:payload.tc,uids,region:payload.region});
+    }
+    function showSuccess(data){
+      const a=data.access;
+      document.querySelector('#successName').textContent=title(state.chosen);
+      document.querySelector('#successMsg').textContent=data.message||'Pedido concluído.';
+      document.querySelector('#successInfo').textContent=a?(a.paid?'Acesso ativo.':`Restam ${a.free_remaining} de ${a.free_limit} usos grátis nesta semana.`):'';
+      document.querySelector('#successBuy').hidden=!(a&&!a.paid&&Number(a.free_remaining)<=0);
+      document.querySelector('#requestForm').hidden=true;
+      document.querySelector('#successView').hidden=false;
+      document.querySelector('#useAgain').focus();
+    }
+    function renderTop(){
+      const el=document.querySelector('#topStrip'),uses=e=>state.popularity[String(e.id)]||0;
+      const top=state.all.filter(e=>uses(e)>0).sort((a,b)=>uses(b)-uses(a)).slice(0,8);
+      if(!top.length){el.hidden=true;return}
+      el.hidden=false;
+      document.querySelector('#topList').innerHTML=top.map((e,i)=>`<button class="top-card" type="button" data-id="${escapeHtml(e.id)}" aria-label="Usar ${escapeHtml(title(e))}"><span class="top-rank">${i+1}</span><img src="${imageUrl(e.id)}" alt="" loading="lazy" decoding="async"><span class="top-info"><strong>${escapeHtml(title(e))}</strong><small>${uses(e)} ${uses(e)===1?'uso':'usos'}</small></span></button>`).join('');
+    }
+    function showQuota(access){
+      state.access=access;updateQuotaBar(access);
+      if(!access||access.paid||Number(access.free_remaining)>0)state.limitReached=false;
+      setTimeout(updateLimitUI,0);
+      const el=document.querySelector('#quotaStatus');
+      if(!access){el.textContent='Cota indisponível';return}
+      if(access.paid){const date=new Date(access.paid_until);el.textContent=`Acesso até ${date.toLocaleDateString('pt-BR')}`}
+      else el.textContent=`${access.free_remaining} de ${access.free_limit} usos grátis`;
+    }
+    async function refreshAccess(){
+      if(!state.accessToken){showQuota(null);return}
+      const access=await apiRequest('/access/status');showQuota(access);
+    }
+    function base64Url(bytes){let s='';for(const b of bytes)s+=String.fromCharCode(b);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+    async function startWebLogin(){
+      const verifier=base64Url(crypto.getRandomValues(new Uint8Array(48)));
+      const challenge=base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
+      const stateValue=base64Url(crypto.getRandomValues(new Uint8Array(24)));
+      sessionStorage.setItem('beyondEmoteVerifier',verifier);sessionStorage.setItem('beyondEmoteOAuthState',stateValue);
+      const params=new URLSearchParams({client_id:DISCORD_CLIENT_ID,redirect_uri:WEB_REDIRECT_URI,response_type:'code',scope:'identify',state:stateValue,code_challenge:challenge,code_challenge_method:'S256'});
+      window.location.assign(`https://discord.com/oauth2/authorize?${params.toString()}`);
+    }
+    async function finishWebLogin(){
+      const params=new URLSearchParams(location.search),code=params.get('code');if(!code)return false;
+      const expected=sessionStorage.getItem('beyondEmoteOAuthState'),got=params.get('state'),verifier=sessionStorage.getItem('beyondEmoteVerifier');
+      if(!expected||!got||expected!==got||!verifier)throw Error('A validação de segurança do login falhou. Tente entrar novamente.');
+      const data=await apiRequest('/oauth/token',{method:'POST',body:JSON.stringify({flow:'web',code,code_verifier:verifier})});
+      state.accessToken=data.access_token;sessionStorage.setItem('beyondEmoteToken',state.accessToken);
+      sessionStorage.removeItem('beyondEmoteVerifier');sessionStorage.removeItem('beyondEmoteOAuthState');
+      history.replaceState({},document.title,location.pathname+location.hash);return true;
+    }
+    async function loginActivity(){
+      const {DiscordSDK}=await import('./discord-sdk.bundle.js');
+      const discordSdk=new DiscordSDK(DISCORD_CLIENT_ID);activitySdk=discordSdk;await discordSdk.ready();
+      const {code}=await discordSdk.commands.authorize({client_id:DISCORD_CLIENT_ID,response_type:'code',state:'',prompt:'none',scope:['identify']});
+      const data=await apiRequest('/oauth/token',{method:'POST',body:JSON.stringify({flow:'activity',code})});
+      state.accessToken=data.access_token;sessionStorage.setItem('beyondEmoteToken',state.accessToken);
+      const auth=await discordSdk.commands.authenticate({access_token:state.accessToken});state.discordUser=auth.user;
+    }
+    async function initAuth(){
+      const loginButton=document.querySelector('#loginButton');
+      try{
+        if(!IS_DISCORD_ACTIVITY){
+          if(new URLSearchParams(location.search).has('error'))throw Error('O login do Discord foi cancelado.');
+          const completed=await finishWebLogin();
+          if(!state.accessToken&&sessionStorage.getItem('beyondEmoteToken'))state.accessToken=sessionStorage.getItem('beyondEmoteToken');
+          if(!state.accessToken){setAccount('Entre com o Discord para usar a cota grátis.');loginButton.hidden=false;return}
+          setAccount('Conta Discord conectada','ok');
+        }else{
+          setAccount('Conectando à sua conta Discord...');
+          state.accessToken='';sessionStorage.removeItem('beyondEmoteToken');
+          await loginActivity();
+          setAccount(state.discordUser?.username?`Conectado como ${state.discordUser.username}`:'Conta Discord conectada','ok');loginButton.hidden=true;
+        }
+        await refreshAccess();
+      }catch(error){
+        state.accessToken='';sessionStorage.removeItem('beyondEmoteToken');setAccount(`Não foi possível conectar: ${error.message}`,'bad');showQuota(null);loginButton.hidden=IS_DISCORD_ACTIVITY;
+        console.error('Discord authentication:',error);
+      }
+    }
+    function renderFilters(){
+      const values=['ALL',...new Set(state.all.map(e=>e.rare).filter(Boolean))];
+      filters.innerHTML=values.map(v=>`<button class="chip ${v===state.rarity?'active':''}" data-rarity="${escapeHtml(v)}">${v==='ALL'?'Todas raridades':escapeHtml(RARITY_LABEL[v]||v)}</button>`).join('');
+      const versions=[...new Set(state.all.map(e=>String(e.tag||'').trim()).filter(Boolean))].sort((a,b)=>versionNumber(b)-versionNumber(a));
+      const select=document.querySelector('#versionFilter');
+      select.innerHTML='<option value="ALL">Todas versões</option>'+versions.map(v=>`<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')+'<option value="NO_TAG">Sem tag</option>';
+      select.value=state.version;
+    }
+    function render(){
+      const q=document.querySelector('#search').value.trim().toLocaleLowerCase('pt-BR');
+      const items=state.all.filter(e=>(state.rarity==='ALL'||e.rare===state.rarity)&&(state.version==='ALL'||(state.version==='NO_TAG'?!String(e.tag||'').trim():e.tag===state.version))&&(!q||`${e.id} ${e.name||''} ${e.name_pt||''} ${e.icon||''} ${e.tag||''}`.toLocaleLowerCase('pt-BR').includes(q)));
+      if(state.sort==='popular')items.sort((a,b)=>(state.popularity[String(b.id)]||0)-(state.popularity[String(a.id)]||0)||versionNumber(b.tag)-versionNumber(a.tag)||Number(b.id)-Number(a.id));
+      if(!items.length){grid.innerHTML='<div class="empty">Nenhum emote encontrado. Tente outro nome, ID ou filtro.</div>';return}
+      grid.innerHTML=items.map(e=>{const uses=state.popularity[String(e.id)]||0;return `<button class="card" type="button" data-rare="${escapeHtml(e.rare||'')}" style="--rc:${RARITY_COLOR[e.rare]||'#8a8f99'}" data-id="${escapeHtml(e.id)}" aria-label="Selecionar ${escapeHtml(title(e))}${e.tag===state.latestVersion?' — novo na versão mais recente':''}"><div class="art"><img src="${imageUrl(e.id)}" alt="${escapeHtml(title(e))}" loading="lazy" decoding="async"><span class="fallback" hidden>✦</span></div><div class="emote-name" title="${escapeHtml(title(e))}">${escapeHtml(title(e))}</div><div class="meta"><span class="rarity" style="--rarity:${RARITY_COLOR[e.rare]||'#a1a9b5'}">${escapeHtml(RARITY_LABEL[e.rare]||e.rare||'Emote')}</span><span class="tag-pill">${escapeHtml(e.tag||'Sem tag')}</span>${e.tag===state.latestVersion?'<span class="new-badge">Novo</span>':''}${state.sort==='popular'?`<span class="popular-count">${uses} ${uses===1?'uso':'usos'}</span>`:''}<span class="id">${escapeHtml(e.id)}</span></div></button>`}).join('');
+      grid.querySelectorAll('img').forEach(img=>img.addEventListener('error',()=>{img.hidden=true;img.nextElementSibling.hidden=false},{once:true}));
+      document.querySelector('#latestVersionLabel').textContent=state.sort==='popular'?'Ordenado por pedidos concluídos':(state.latestVersion?`${state.latestVersion} · novos primeiro`:'Versões recentes');
+    }
+    async function loadCatalog(){
+      try{const r=await fetch('./emotes.json');if(!r.ok)throw Error(`HTTP ${r.status}`);const data=await r.json();if(!Array.isArray(data))throw Error('Formato inesperado');state.all=data.sort((a,b)=>versionNumber(b.tag)-versionNumber(a.tag)||Number(b.id)-Number(a.id));state.latestVersion=state.all.reduce((best,e)=>versionNumber(e.tag)>versionNumber(best)?String(e.tag||''):best,'');document.querySelector('#total').textContent=data.length;renderFilters();render();renderTop()}
+      catch(e){grid.innerHTML='<div class="load-error">Não consegui carregar <code>emotes.json</code>. Confira se ele está na mesma pasta do <code>index.html</code> no GitHub Pages.</div>';console.error(e)}
+    }
+    async function loadPopularity(){
+      try{const response=await fetch(apiUrl('/popular'),{headers:{'Accept':'application/json'}});if(!response.ok)return;const data=await response.json();state.popularity=Object.fromEntries((data.items||[]).map(x=>[String(x.emote_id),Number(x.uses)||0]));if(state.all.length){render();renderTop()}}
+      catch(error){console.warn('Ranking de popularidade ainda indisponível:',error)}
+    }
+    function openModal(emote){
+      if(!state.accessToken){if(!IS_DISCORD_ACTIVITY)document.querySelector('#loginButton').click();else setAccount('Aguardando autenticação Discord','bad');return}
+      state.chosen=emote;document.querySelector('#extraPlayers').innerHTML='';renumberPlayers();document.querySelector('#requestForm').reset();document.querySelector('#requestForm').hidden=false;document.querySelector('#successView').hidden=true;applySaved();document.querySelector('#chosenName').textContent=title(emote);document.querySelector('#chosenId').textContent=emote.id;const im=document.querySelector('#chosenImage');im.src=imageUrl(emote.id);im.alt=title(emote);document.querySelector('#result').className='result';document.querySelector('#result').textContent='';document.querySelector('#shade').classList.add('open');updateLimitUI();if(!isLimitReached())document.querySelector(document.querySelector('#team').value?'#submit':'#team').focus()
+    }
+    function closeModal(){document.querySelector('#shade').classList.remove('open')}
+    document.querySelector('#search').addEventListener('input',render);
+    filters.addEventListener('click',e=>{const b=e.target.closest('[data-rarity]');if(!b)return;state.rarity=b.dataset.rarity;renderFilters();render()});
+    document.querySelector('#versionFilter').addEventListener('change',e=>{state.version=e.target.value;render()});
+    document.querySelector('#sortOrder').addEventListener('change',e=>{state.sort=e.target.value;render()});
+    function addPlayerField(value='',focus=true){
+      const wrap=document.querySelector('#extraPlayers'),current=wrap.querySelectorAll('.player-input').length+1;if(current>=6)return;const n=current+1,field=document.createElement('div');field.className='player-extra';
+      field.innerHTML=`<div class="field"><label for="player-${n}">UID do jogador ${n}</label><input class="player-input" id="player-${n}" inputmode="numeric" pattern="[0-9]+" maxlength="24" placeholder="UID do jogador ${n}"></div><button class="remove-player" type="button" aria-label="Remover jogador ${n}">×</button>`;
+      wrap.appendChild(field);field.querySelector('.remove-player').addEventListener('click',()=>{field.remove();renumberPlayers()});renumberPlayers();const inp=field.querySelector('input');if(value)inp.value=value;if(focus)inp.focus();
+    }
+    document.querySelector('#addPlayer').addEventListener('click',()=>addPlayerField());
+    function renumberPlayers(){
+      const rows=[...document.querySelectorAll('#extraPlayers .player-extra')];rows.forEach((row,i)=>{const n=i+2,input=row.querySelector('input'),label=row.querySelector('label'),remove=row.querySelector('.remove-player');input.id=`player-${n}`;label.htmlFor=input.id;label.textContent=`UID do jogador ${n}`;input.placeholder=`UID do jogador ${n}`;remove.setAttribute('aria-label',`Remover jogador ${n}`)});
+      const total=rows.length+1,button=document.querySelector('#addPlayer');button.querySelector('span').textContent=`(${total}/6)`;button.disabled=total>=6;
+    }
+    grid.addEventListener('click',e=>{const c=e.target.closest('[data-id]');if(c){const emote=state.all.find(x=>String(x.id)===c.dataset.id);if(emote)openModal(emote)}});
+    document.querySelector('#topList').addEventListener('click',e=>{const c=e.target.closest('[data-id]');if(c){const emote=state.all.find(x=>String(x.id)===c.dataset.id);if(emote)openModal(emote)}});
+    document.querySelector('#useAgain').addEventListener('click',()=>{document.querySelector('#successView').hidden=true;document.querySelector('#requestForm').hidden=false;document.querySelector('#result').className='result';document.querySelector('#result').textContent='';updateLimitUI()});
+    document.querySelector('#pickAnother').addEventListener('click',closeModal);
+    document.querySelector('#clearSaved').addEventListener('click',()=>{clearSavedData();document.querySelector('#extraPlayers').innerHTML='';renumberPlayers();document.querySelector('#requestForm').reset();document.querySelector('#clearSaved').hidden=true;document.querySelector('#team').focus()});
+    document.querySelector('#close').addEventListener('click',closeModal);
+    document.querySelector('#shade').addEventListener('click',e=>{if(e.target.id==='shade')closeModal()});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+    document.querySelector('#loginButton').addEventListener('click',()=>startWebLogin().catch(e=>setAccount(`Erro ao iniciar login: ${e.message}`,'bad')));
+    document.querySelector('#redeemToggle').addEventListener('click',()=>{const form=document.querySelector('#redeemForm');form.hidden=!form.hidden;if(!form.hidden){if(!state.accessToken&&!IS_DISCORD_ACTIVITY)document.querySelector('#loginButton').click();document.querySelector('#redeemCode').focus()}});
+    document.querySelector('#redeemForm').addEventListener('submit',async e=>{
+      e.preventDefault();const message=document.querySelector('#redeemMessage'),button=document.querySelector('#redeemButton');message.className='redeem-message';message.textContent='';
+      if(!state.accessToken){message.classList.add('error');message.textContent='Entre com o Discord antes de resgatar.';if(!IS_DISCORD_ACTIVITY)document.querySelector('#loginButton').click();return}
+      button.disabled=true;button.textContent='Validando…';
+      try{const data=await apiRequest('/access/redeem',{method:'POST',body:JSON.stringify({code:document.querySelector('#redeemCode').value.trim()})});message.textContent=data.message||'Código resgatado com sucesso.';document.querySelector('#redeemCode').value='';showQuota(data.access);}
+      catch(error){message.className='redeem-message error';message.textContent=error.message}
+      finally{button.disabled=false;button.textContent='Resgatar'}
     });
-  } catch (error) {
-    await store.finish(reservation.requestId, false).catch(() => {});
-    console.error('forward emote:', error.message);
-    return res.status(502).json({ error: 'Não foi possível encaminhar o pedido para a API de emotes.', access: await store.status(userId).catch(() => null) });
-  }
-});
-
-const command = new SlashCommandBuilder()
-  .setName('gerarcodigos')
-  .setDescription('Gera códigos de acesso semanal para a loja BEYOND EMOTE')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-  .setDMPermission(false)
-  .addIntegerOption((option) => option
-    .setName('quantidade')
-    .setDescription('Quantidade de códigos (1 a 50)')
-    .setMinValue(1)
-    .setMaxValue(50)
-    .setRequired(true));
-
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`Bot conectado como ${readyClient.user.tag}`);
-  const guildId = String(process.env.DISCORD_GUILD_ID || '').trim();
-  if (!/^\d+$/.test(guildId)) {
-    console.error('Não registrei /gerarcodigos: DISCORD_GUILD_ID deve ser o ID numérico do servidor. O backend web continua ativo.');
-    return;
-  }
-  if (process.env.BOT_CLIENT_ID && process.env.BOT_CLIENT_ID !== readyClient.application.id) {
-    console.warn('BOT_CLIENT_ID não combina com BOT_TOKEN; vou usar o ID da aplicação obtido pelo token do bot.');
-  }
-  try {
-    await readyClient.guilds.fetch(guildId);
-    const rest = new REST({ version: '10' }).setToken(process.env.BOT_TOKEN);
-    await rest.put(Routes.applicationGuildCommands(readyClient.application.id, guildId), { body: [command.toJSON()] });
-    console.log(`Comando /gerarcodigos registrado no servidor ${guildId}.`);
-  } catch (error) {
-    console.error(`Não consegui registrar /gerarcodigos (${error.code || error.message}). O backend web continua ativo. Confira se DISCORD_GUILD_ID é o servidor certo e se o bot foi convidado nele com os escopos bot e applications.commands.`);
-  }
-});
-client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand() || interaction.commandName !== 'gerarcodigos') return;
-  if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-    return interaction.reply({ content: 'Somente administradores podem usar este comando dentro do servidor.', ephemeral: true });
-  }
-  await interaction.deferReply({ ephemeral: true });
-  try {
-    const codes = await store.generateCodes(interaction.options.getInteger('quantidade', true));
-    const list = codes.map((code, index) => `\`${index + 1}. ${code}\``).join('\n');
-    return interaction.editReply({
-      content: `**${codes.length} código(s), cada um válido por 7 dias.** Copie e guarde agora; a lista só é exibida uma vez.\n\n${list}`,
-      allowedMentions: { parse: [] },
+    document.querySelector('#requestForm').addEventListener('submit',async e=>{
+      e.preventDefault();const form=e.currentTarget;if(!state.chosen||!form.reportValidity())return;
+      const result=document.querySelector('#result'),button=document.querySelector('#submit');
+      const payload={tc:document.querySelector('#team').value.trim(),emote_id:String(state.chosen.id),region:document.querySelector('#region').value};
+      document.querySelectorAll('#requestForm .player-input').forEach((input,index)=>{const uid=input.value.trim();if(uid)payload[`uid${index+1}`]=uid});
+      result.className='result';result.textContent='';button.disabled=true;button.innerHTML='Enviando…';
+      try{
+        const data=await apiRequest('/emote',{method:'POST',body:JSON.stringify(payload)});
+        saveCurrentForm(payload);showSuccess(data);
+        state.popularity[String(state.chosen.id)]=(state.popularity[String(state.chosen.id)]||0)+1;render();showQuota(data.access);loadPopularity();
+      }catch(error){
+        result.className='result show bad';result.textContent=error.message;
+        if(error.code==='FREE_LIMIT_REACHED'){state.limitReached=true;result.className='result';result.textContent='';updateLimitUI();document.querySelector('#buyPanel').scrollIntoView({block:'nearest',behavior:'smooth'})}
+        if(error.status===401){state.accessToken='';sessionStorage.removeItem('beyondEmoteToken');setAccount('Sua sessão Discord expirou. Entre novamente.','bad');document.querySelector('#loginButton').hidden=IS_DISCORD_ACTIVITY}
+      }finally{button.disabled=false;button.innerHTML='Usar emote <span aria-hidden="true">↗</span>';updateLimitUI()}
     });
-  } catch (error) {
-    console.error('generate codes:', error.message);
-    return interaction.editReply({ content: 'Não consegui gerar os códigos. Verifique o armazenamento da aplicação e tente novamente.' });
-  }
-});
-
-async function start() {
-  const port = Number(process.env.PORT) || 80;
-  const server = app.listen(port, '0.0.0.0', () => console.log(`BEYOND EMOTE API escutando na porta ${port}`));
-  server.on('error', (error) => { console.error('HTTP server:', error.message); process.exit(1); });
-  await client.login(process.env.BOT_TOKEN);
-}
-start().catch((error) => { console.error('Inicialização do serviço:', error.message); process.exit(1); });
+    document.addEventListener('click',async e=>{
+      const link=e.target.closest('.buy-link');if(!link)return;
+      if(!IS_DISCORD_ACTIVITY)return; // no site normal, o link abre em nova aba
+      e.preventDefault();
+      try{
+        if(!activitySdk)throw Error('SDK do Discord indisponível');
+        await activitySdk.commands.openExternalLink({url:STORE_URL});
+      }catch(error){
+        console.error('openExternalLink:',error);
+        navigator.clipboard?.writeText(STORE_URL).catch(()=>{});
+        alert('Não consegui abrir o navegador automaticamente. O link da loja foi copiado: '+STORE_URL);
+      }
+    });
+    document.addEventListener('contextmenu',event=>event.preventDefault(),{capture:true});
+    document.addEventListener('dragstart',event=>{if(event.target instanceof HTMLImageElement)event.preventDefault()},true);
+    loadCatalog();loadPopularity();
+    initAuth().catch(error=>console.error(error));
+  </script>
+</body>
+</html>
