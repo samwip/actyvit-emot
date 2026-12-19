@@ -132,8 +132,6 @@
           <button class="submit" id="useAgain" type="button">Usar de novo ↻</button>
           <button class="account-button secondary" id="pickAnother" type="button">Escolher outro emote</button>
           <a class="account-button buy-link" id="successBuy" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar mais acesso ↗</a>
-          <a class="account-button buy-link" id="openGameFF" href="#" hidden>Abrir o Free Fire ↗</a>
-          <a class="account-button buy-link" id="openGameMax" href="#" hidden>Abrir o Free Fire MAX ↗</a>
         </div>
       </div>
     </section>
@@ -141,32 +139,6 @@
   <div class="toast" id="toast" role="status"></div>
   <script type="module">
     let activitySdk = null;
-    const GAME_LINKS={
-      android:{ff:'freefire://process?action=navigate&ff_pos=Ng%3D%3D',max:'freefiremax://process?action=navigate&ff_pos=Ng%3D%3D'},
-      ios:{ff:'freefire://process?action=navigate&ff_pos=Ng%3D%3D',max:''}
-    };
-    async function openGame(event){
-      if(!activitySdk)return; // fora do Discord o link abre normalmente
-      event.preventDefault();
-      const url=event.currentTarget.getAttribute('href');
-      try{await activitySdk.commands.openExternalLink({url});}
-      catch(error){
-        console.error('openExternalLink (jogo):',error);
-        try{window.open(url,'_blank');}catch{/* bloqueado */}
-        document.querySelector('#successInfo').textContent='O Discord bloqueou a abertura do jogo. Abra o Free Fire manualmente.';
-      }
-    }
-    function setupGameLinks(){
-      const ua=navigator.userAgent||'';
-      const android=/Android/i.test(ua);
-      const ios=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-      const links=android?GAME_LINKS.android:ios?GAME_LINKS.ios:null;
-      const ff=document.querySelector('#openGameFF'),max=document.querySelector('#openGameMax');
-      const show=!!links;
-      ff.hidden=!(show&&links.ff);max.hidden=!(show&&links.max);
-      if(show){ff.href=links.ff;max.href=links.max||'#';}
-      ff.onclick=openGame;max.onclick=openGame;
-    }
 
     const STORE_URL = 'https://beyond.squareweb.app/?p=bot-de-emote';
     const IS_DISCORD_ACTIVITY = /\.discordsays\.com$/i.test(window.location.hostname);
@@ -239,7 +211,6 @@
       document.querySelector('#successMsg').textContent=data.message||'Pedido concluído.';
       document.querySelector('#successInfo').textContent=a?(a.paid?'Acesso ativo.':`Restam ${a.free_remaining} de ${a.free_limit} usos grátis nesta semana.`):'';
       document.querySelector('#successBuy').hidden=!(a&&!a.paid&&Number(a.free_remaining)<=0);
-      setupGameLinks();
       document.querySelector('#requestForm').hidden=true;
       document.querySelector('#successView').hidden=false;
       document.querySelector('#useAgain').focus();
