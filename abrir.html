@@ -39,10 +39,10 @@ a.alt{display:inline-block;margin-top:16px;color:var(--sub);font-size:13px}
   var go=document.getElementById('go'),alt=document.getElementById('alt'),msg=document.getElementById('msg');
   document.getElementById('title').textContent='Abrir o '+name;
   if(ios&&app==='max'){msg.textContent='O Free Fire MAX não está disponível por aqui no iPhone.';go.hidden=true;return}
-  if(!android&&!ios){msg.textContent='Abra esta página no celular para abrir o jogo.';go.hidden=true;return}
-  var main=android?intent:simple;
+  // iPhone usa o link simples; Android (ou aparelho não reconhecido, como o modo desktop) tenta o intent primeiro.
+  var main=ios?simple:intent;
   go.href=main;go.textContent='Abrir o '+name;
-  if(android){alt.href=simple;alt.hidden=false}
+  if(!ios){alt.href=simple;alt.hidden=false}
   setTimeout(function(){location.href=main},400);
 })();
 </script>
