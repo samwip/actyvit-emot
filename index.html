@@ -162,7 +162,7 @@
       const ff=document.querySelector('#openGameFF'),max=document.querySelector('#openGameMax');
       const ua=navigator.userAgent||'';
       const ios=/iPhone|iPad|iPod/i.test(ua);
-      const show=IS_TELEGRAM&&/Android|iPhone|iPad|iPod/i.test(ua);
+      const show=IS_TELEGRAM;
       ff.hidden=!show;max.hidden=!show||ios;
       if(!show)return;
       // O Telegram só abre links https; a página abrir.html redireciona para o jogo.
