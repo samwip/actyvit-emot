@@ -87,7 +87,7 @@
       </section>
       <section class="account-strip" aria-label="Conta e acesso">
         <div class="account-copy"><span class="account-pulse" id="accountPulse"></span><span id="accountStatus">Conectando ao Discord...</span></div>
-        <div class="account-actions"><div class="quota-wrap"><span class="quota-label" id="quotaStatus">Verificando cota</span><div class="quota-bar" id="quotaBar" hidden><i id="quotaFill"></i></div></div><button class="account-button secondary" id="loginButton" type="button" hidden>Entrar com Discord</button><a class="account-button buy-link" id="buyButton" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar acesso</a><button class="account-button" id="redeemToggle" type="button">Resgatar</button></div>
+        <div class="account-actions"><div class="quota-wrap"><span class="quota-label" id="quotaStatus">Verificando cota</span><div class="quota-bar" id="quotaBar" hidden><i id="quotaFill"></i></div></div><button class="account-button secondary" id="loginButton" type="button" hidden>Entrar com Discord</button><a class="account-button buy-link" id="buyButton" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar acesso</a><button class="account-button" id="buyStarsButton" type="button" hidden>Comprar acesso</button><button class="account-button" id="redeemToggle" type="button">Resgatar</button></div>
       </section>
       <form class="redeem-strip" id="redeemForm" hidden>
         <div><strong>Ativar 7 dias de acesso</strong><span>O código é vinculado à conta Discord conectada e só pode ser resgatado uma vez.</span></div>
@@ -110,7 +110,7 @@
       <div class="modal-head"><strong id="modalTitle">Usar emote</strong><button class="close" id="close" aria-label="Fechar">×</button></div>
       <div class="selected"><img class="selected-art" id="chosenImage" alt=""><div><h2 id="chosenName"></h2><p>ID do emote: <span id="chosenId"></span></p></div></div>
       <form class="form" id="requestForm">
-        <div class="buy-panel" id="buyPanel" hidden><strong>Seus usos grátis acabaram</strong>Você usou todos os pedidos grátis desta semana. Compre um acesso na loja para continuar usando emotes sem limite.<a class="account-button buy-link" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer">Comprar na loja ↗</a><small>Depois de comprar, use “Resgatar código” nesta página.</small></div>
+        <div class="buy-panel" id="buyPanel" hidden><strong>Seus usos grátis acabaram</strong>Você usou todos os pedidos grátis desta semana. Compre um acesso na loja para continuar usando emotes sem limite.<a class="account-button buy-link" id="externalBuyPanel" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer">Comprar na loja ↗</a><button class="account-button" id="buyStarsPanelButton" type="button" hidden>Comprar acesso</button><small id="buyPanelNote">Depois de comprar, use “Resgatar código” nesta página.</small></div>
         <div class="ownership-notice"><span class="notice-icon">ⓘ</span><span><strong>Importante:</strong> para conseguir ver o emote sendo usado dentro do jogo, você precisa tê-lo baixado.</span></div>
         <div class="field"><label for="region">Região</label><select id="region" name="region"><option value="BR">Brasil (BR)</option><option value="BD">Bangladesh (BD)</option><option value="PK">Paquistão (PK)</option><option value="ID">Indonésia (ID)</option><option value="ME">Oriente Médio (ME)</option></select><p class="help">Escolha a região do servidor em que a sua conta joga.</p></div>
         <div class="field"><label for="team">Código da equipe</label><input id="team" name="tc" inputmode="numeric" pattern="[0-9]+" maxlength="24" placeholder="Ex.: 2088398" required><p class="help">Código da equipe em que o bot deve entrar.</p></div>
@@ -179,7 +179,12 @@
     }
     function updateLimitUI(){
       const reached=isLimitReached();
-      document.querySelector('#buyButton').hidden=!reached;
+      document.querySelector('#buyButton').hidden=!reached||IS_TELEGRAM;
+      document.querySelector('#buyStarsButton').hidden=!IS_TELEGRAM||!state.accessToken;
+      document.querySelector('#buyStarsPanelButton').hidden=!IS_TELEGRAM||!state.accessToken;
+      document.querySelector('#externalBuyPanel').hidden=IS_TELEGRAM;
+      document.querySelector('#buyPanelNote').hidden=false;
+      if(IS_TELEGRAM)document.querySelector('#buyPanelNote').textContent='Escolha pagar por Pix na loja ou com Stars dentro do Telegram.';
       document.querySelector('#buyPanel').hidden=!reached;
       if(state.chosen||reached)document.querySelector('#submit').disabled=reached;
     }
@@ -214,7 +219,7 @@
       document.querySelector('#successName').textContent=title(state.chosen);
       document.querySelector('#successMsg').textContent=data.message||'Pedido concluído.';
       document.querySelector('#successInfo').textContent=a?(a.paid?'Acesso ativo.':`Restam ${a.free_remaining} de ${a.free_limit} usos grátis nesta semana.`):'';
-      document.querySelector('#successBuy').hidden=!(a&&!a.paid&&Number(a.free_remaining)<=0);
+      document.querySelector('#successBuy').hidden=IS_TELEGRAM||!(a&&!a.paid&&Number(a.free_remaining)<=0);
       document.querySelector('#requestForm').hidden=true;
       document.querySelector('#successView').hidden=false;
       document.querySelector('#useAgain').focus();
@@ -344,6 +349,52 @@
     document.querySelector('#shade').addEventListener('click',e=>{if(e.target.id==='shade')closeModal()});
     document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
     document.querySelector('#loginButton').addEventListener('click',()=>startWebLogin().catch(e=>setAccount(`Erro ao iniciar login: ${e.message}`,'bad')));
+    async function buyTelegramStars(button){
+      if(!IS_TELEGRAM||!TG?.openInvoice)return;
+      const accepted=await new Promise(resolve=>TG.showPopup({
+        title:'Termos de compra',
+        message:'O pacote custa 41 Stars e libera 7 dias de acesso após a confirmação. Compra única, sem renovação automática, vinculada a esta conta Telegram. Para ajuda, use /support no chat do bot. Ao continuar, você confirma que leu e aceita os termos. Termos completos: /terms.',
+        buttons:[{id:'accept',type:'default',text:'Li e aceito'},{id:'cancel',type:'cancel',text:'Cancelar'}]
+      },buttonId=>resolve(buttonId==='accept')));
+      if(!accepted)return;
+      const original=button.textContent;button.disabled=true;button.textContent='Preparando Stars…';
+      try{
+        const data=await apiRequest('/telegram/stars/invoice',{method:'POST',body:JSON.stringify({})});
+        TG.openInvoice(data.invoice_url,async status=>{
+          if(status==='paid'){
+            setAccount('Pagamento aprovado; atualizando acesso…','ok');
+            for(let i=0;i<8;i++){
+              await new Promise(resolve=>setTimeout(resolve,700));
+              try{await refreshAccess();if(state.access?.paid){setAccount('Acesso liberado por 7 dias','ok');break}}catch{}
+            }
+            if(!state.access?.paid)setAccount('Pagamento recebido. O acesso será atualizado em instantes.','ok');
+          }else if(status==='failed')setAccount('Não foi possível concluir o pagamento. Tente novamente.','bad');
+        });
+      }catch(error){setAccount(error.message||'Não consegui abrir o pagamento. Tente novamente.','bad')}
+      finally{button.disabled=false;button.textContent=original}
+    }
+    async function chooseTelegramPayment(button){
+      if(!IS_TELEGRAM||!TG?.showPopup)return;
+      const method=await new Promise(resolve=>TG.showPopup({
+        title:'Escolha como pagar',
+        message:'O acesso de 7 dias pode ser comprado por Pix na loja atual ou com Telegram Stars dentro do app.',
+        buttons:[{id:'pix',type:'default',text:'Pix'},{id:'stars',type:'default',text:'Telegram Stars'},{id:'cancel',type:'cancel',text:'Cancelar'}]
+      },buttonId=>resolve(buttonId)));
+      if(method==='pix')return TG.openLink(STORE_URL);
+      if(method==='stars')return buyTelegramStars(button);
+    }
+    document.querySelector('#buyStarsButton').addEventListener('click',e=>chooseTelegramPayment(e.currentTarget));
+    document.querySelector('#buyStarsPanelButton').addEventListener('click',e=>chooseTelegramPayment(e.currentTarget));
+    if(IS_TELEGRAM){
+      document.querySelector('#redeemForm > div strong').textContent='Ativar 7 dias de acesso';
+      document.querySelector('#redeemForm > div span').textContent='O código será vinculado à sua conta Telegram e só pode ser resgatado uma vez.';
+      document.querySelector('#buyStarsButton').hidden=false;
+      document.querySelector('#buyStarsPanelButton').hidden=false;
+      document.querySelector('#buyButton').hidden=true;
+      document.querySelector('#externalBuyPanel').hidden=true;
+      document.querySelector('#buyPanelNote').hidden=false;
+      document.querySelector('#buyPanelNote').textContent='Escolha pagar por Pix na loja ou com Stars dentro do Telegram.';
+    }
     document.querySelector('#redeemToggle').addEventListener('click',()=>{const form=document.querySelector('#redeemForm');form.hidden=!form.hidden;if(!form.hidden){if(!state.accessToken&&!IS_DISCORD_ACTIVITY)document.querySelector('#loginButton').click();document.querySelector('#redeemCode').focus()}});
     document.querySelector('#redeemForm').addEventListener('submit',async e=>{
       e.preventDefault();const message=document.querySelector('#redeemMessage'),button=document.querySelector('#redeemButton');message.className='redeem-message';message.textContent='';
