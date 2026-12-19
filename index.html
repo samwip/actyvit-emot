@@ -350,16 +350,19 @@
     document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
     document.querySelector('#loginButton').addEventListener('click',()=>startWebLogin().catch(e=>setAccount(`Erro ao iniciar login: ${e.message}`,'bad')));
     async function buyTelegramStars(button){
-      if(!IS_TELEGRAM||!TG?.openInvoice)return;
+      if(!IS_TELEGRAM)return;
+      if(typeof TG?.openInvoice!=='function'){
+        const message='Seu Telegram não oferece a tela de pagamento Stars neste momento. Atualize o Telegram e tente novamente.';
+        setAccount(message,'bad');
+        if(typeof TG?.showAlert==='function')TG.showAlert(message);
+        return;
+      }
       const original=button.textContent;button.disabled=true;button.textContent='Preparando Stars…';
+      setAccount('Criando a fatura Stars…','ok');
       try{
-        const accepted=await new Promise(resolve=>TG.showPopup({
-          title:'Termos de compra',
-          message:'7 dias por 41 Stars. Compra única, sem renovação automática, vinculada a esta conta. O acesso é liberado após a confirmação. Suporte: /support no bot. Ao continuar, você aceita os termos completos em /terms.',
-          buttons:[{id:'accept',type:'default',text:'Li e aceito'},{id:'cancel',type:'cancel',text:'Cancelar'}]
-        },buttonId=>resolve(buttonId==='accept')));
-        if(!accepted)return;
         const data=await apiRequest('/telegram/stars/invoice',{method:'POST',body:JSON.stringify({})});
+        if(!data.invoice_url)throw Error('O servidor não retornou o link de pagamento.');
+        setAccount('Abrindo o pagamento Stars…','ok');
         TG.openInvoice(data.invoice_url,async status=>{
           if(status==='paid'){
             setAccount('Pagamento aprovado; atualizando acesso…','ok');
@@ -368,18 +371,23 @@
               try{await refreshAccess();if(state.access?.paid){setAccount('Acesso liberado por 7 dias','ok');break}}catch{}
             }
             if(!state.access?.paid)setAccount('Pagamento recebido. O acesso será atualizado em instantes.','ok');
-          }else if(status==='failed')setAccount('Não foi possível concluir o pagamento. Tente novamente.','bad');
+          }else if(status==='failed'){
+            const message='O Telegram informou que o pagamento falhou. Tente novamente.';
+            setAccount(message,'bad');if(typeof TG.showAlert==='function')TG.showAlert(message);
+          }
         });
       }catch(error){
         console.error('Telegram Stars checkout:',error);
-        setAccount(error.message||'Não consegui abrir o pagamento em Stars. Verifique se o backend foi atualizado e tente novamente.','bad');
+        const message=error.message||'Não consegui abrir o pagamento em Stars. Verifique o backend e tente novamente.';
+        setAccount(message,'bad');
+        if(typeof TG?.showAlert==='function')TG.showAlert(message);
       }finally{button.disabled=false;button.textContent=original}
     }
     async function chooseTelegramPayment(button){
       if(!IS_TELEGRAM||!TG?.showPopup)return;
       const method=await new Promise(resolve=>TG.showPopup({
         title:'Escolha como pagar',
-        message:'O acesso de 7 dias pode ser comprado por Pix na loja atual ou com Telegram Stars dentro do app.',
+        message:'Acesso por 7 dias. Stars: 41. Pix: loja atual. Compra única, sem renovação; vinculada à conta Telegram. Ao escolher Stars, você aceita os termos completos em /terms. Suporte: /support no bot.',
         buttons:[{id:'pix',type:'default',text:'Pix'},{id:'stars',type:'default',text:'Telegram Stars'},{id:'cancel',type:'cancel',text:'Cancelar'}]
       },buttonId=>resolve(buttonId)));
       if(method==='pix')return TG.openLink(STORE_URL);
