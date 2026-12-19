@@ -132,8 +132,6 @@
           <button class="submit" id="useAgain" type="button">Usar de novo ↻</button>
           <button class="account-button secondary" id="pickAnother" type="button">Escolher outro emote</button>
           <a class="account-button buy-link" id="successBuy" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar mais acesso ↗</a>
-          <a class="account-button buy-link" id="openGameFF" href="#" hidden>Abrir o Free Fire ↗</a>
-          <a class="account-button buy-link" id="openGameMax" href="#" hidden>Abrir o Free Fire MAX ↗</a>
         </div>
       </div>
     </section>
@@ -158,27 +156,6 @@
     const grid = document.querySelector('#grid'), filters = document.querySelector('#filters');
     const imageUrl = id => IMAGE_API + encodeURIComponent(id);
     const apiUrl = path => API_BASE + path;
-    function setupGameLinks(){
-      const ff=document.querySelector('#openGameFF'),max=document.querySelector('#openGameMax');
-      const ua=navigator.userAgent||'';
-      const ios=/iPhone|iPad|iPod/i.test(ua);
-      const show=IS_TELEGRAM;
-      ff.hidden=!show;max.hidden=!show||ios;
-      if(!show)return;
-      // O Telegram só abre links https; a página abrir.html redireciona para o jogo.
-      const bind=(el,app)=>{
-        const url=new URL('abrir.html?app='+app,location.href).href;
-        el.href=url;
-        el.onclick=event=>{
-          event.preventDefault();
-          // try_browser pede ao Telegram o navegador de fora (Mini Apps 7.6+); clientes antigos ignoram a opção.
-          const browser=ios?'safari':'chrome';
-          try{TG.openLink(url,{try_browser:browser})}catch{try{TG.openLink(url)}catch{window.open(url,'_blank')}}
-        };
-      };
-      bind(ff,'ff');bind(max,'max');
-    }
-
     function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
     function title(e){return e.name_pt || e.name || `Emote ${e.id}`}
     function versionNumber(tag){return Number(String(tag||'').replace(/\D/g,''))||0}
@@ -238,7 +215,6 @@
       document.querySelector('#successMsg').textContent=data.message||'Pedido concluído.';
       document.querySelector('#successInfo').textContent=a?(a.paid?'Acesso ativo.':`Restam ${a.free_remaining} de ${a.free_limit} usos grátis nesta semana.`):'';
       document.querySelector('#successBuy').hidden=!(a&&!a.paid&&Number(a.free_remaining)<=0);
-      setupGameLinks();
       document.querySelector('#requestForm').hidden=true;
       document.querySelector('#successView').hidden=false;
       document.querySelector('#useAgain').focus();
