@@ -169,7 +169,12 @@
       const bind=(el,app)=>{
         const url=new URL('abrir.html?app='+app,location.href).href;
         el.href=url;
-        el.onclick=event=>{event.preventDefault();try{TG.openLink(url)}catch{window.open(url,'_blank')}};
+        el.onclick=event=>{
+          event.preventDefault();
+          // try_browser pede ao Telegram o navegador de fora (Mini Apps 7.6+); clientes antigos ignoram a opção.
+          const browser=ios?'safari':'chrome';
+          try{TG.openLink(url,{try_browser:browser})}catch{try{TG.openLink(url)}catch{window.open(url,'_blank')}}
+        };
       };
       bind(ff,'ff');bind(max,'max');
     }
