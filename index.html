@@ -40,6 +40,7 @@
     .shade{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.42);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}.shade.open{display:flex}
     .modal{width:min(480px,100%);max-height:calc(100vh - 32px);overflow:auto;border-radius:24px;background:var(--card);box-shadow:0 30px 90px rgba(0,0,0,.35);animation:modalIn .3s cubic-bezier(.25,.1,.25,1)}@keyframes modalIn{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
     .modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px 6px 24px}.modal-head strong{font-size:17px;font-weight:600;letter-spacing:-.02em}.close{display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:50%;background:var(--fill);color:var(--sub);font-size:20px;line-height:1}.close:hover{background:rgba(118,118,128,.22)}
+    #paymentShade{z-index:24}.payment-choice-body{padding:10px 24px 24px}.payment-choice-subtitle{margin:0 0 14px;color:var(--sub);font-size:14px}.payment-option{display:flex;width:100%;height:auto;min-height:54px;justify-content:space-between;padding:10px 16px;margin:0 0 10px;border-radius:14px;font-size:15px;font-weight:600}.payment-option span{display:flex;flex-direction:column;align-items:flex-start;gap:1px}.payment-option small{font-size:12px;font-weight:400;opacity:.8}.payment-option.secondary{background:var(--fill);color:var(--text)}.payment-terms{margin:14px 0 0;color:var(--sub);font-size:12px;line-height:1.45}.payment-terms strong{color:var(--text);font-weight:600}
     .selected{display:flex;align-items:center;gap:16px;padding:12px 24px 6px}.selected-art{width:76px;height:76px;flex:none;border-radius:18px;background:var(--fill);object-fit:contain}.selected h2{margin:0 0 2px;font-size:22px;letter-spacing:-.03em}.selected p{margin:0;color:var(--sub);font-size:13px}
     .form{padding:14px 24px 24px}.field{margin:0 0 14px}.field label{display:block;margin:0 0 6px;color:var(--sub);font-size:13px;font-weight:500}.field input{width:100%;height:48px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:transparent;outline:none;font-size:16px}.help{margin:6px 0 0;color:var(--sub);font-size:12px}
     .player-extra{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end}.remove-player{width:44px;height:48px;margin-bottom:14px;border:0;border-radius:12px;background:var(--fill);color:var(--red);font-size:18px}
@@ -133,6 +134,17 @@
           <button class="account-button secondary" id="pickAnother" type="button">Escolher outro emote</button>
           <a class="account-button buy-link" id="successBuy" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar mais acesso ↗</a>
         </div>
+      </div>
+    </section>
+  </div>
+  <div class="shade" id="paymentShade" role="dialog" aria-modal="true" aria-labelledby="paymentTitle">
+    <section class="modal payment-modal">
+      <div class="modal-head"><strong id="paymentTitle">Escolha como pagar</strong><button class="close" id="paymentClose" type="button" aria-label="Fechar">×</button></div>
+      <div class="payment-choice-body">
+        <p class="payment-choice-subtitle">Acesso BEYOND EMOTE por <strong>7 dias</strong>.</p>
+        <button class="account-button payment-option secondary" id="paymentPixButton" type="button"><span>Pix<small>R$ 3,00 · loja atual</small></span><span aria-hidden="true">↗</span></button>
+        <button class="account-button payment-option" id="paymentStarsButton" type="button"><span>Telegram Stars<small>41 Stars · pagamento no Telegram</small></span><span aria-hidden="true">→</span></button>
+        <p class="payment-terms">Compra única, sem renovação automática. O acesso é liberado por 7 dias após a confirmação e fica vinculado a esta conta Telegram. Ao continuar, você confirma que aceita os termos completos em <strong>/terms</strong>. Suporte: <strong>/support</strong>.</p>
       </div>
     </section>
   </div>
@@ -347,7 +359,7 @@
     document.querySelector('#clearSaved').addEventListener('click',()=>{clearSavedData();document.querySelector('#extraPlayers').innerHTML='';renumberPlayers();document.querySelector('#requestForm').reset();document.querySelector('#clearSaved').hidden=true;document.querySelector('#team').focus()});
     document.querySelector('#close').addEventListener('click',closeModal);
     document.querySelector('#shade').addEventListener('click',e=>{if(e.target.id==='shade')closeModal()});
-    document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(document.querySelector('#paymentShade').classList.contains('open'))closeTelegramPaymentChoice();else closeModal()}});
     document.querySelector('#loginButton').addEventListener('click',()=>startWebLogin().catch(e=>setAccount(`Erro ao iniciar login: ${e.message}`,'bad')));
     async function buyTelegramStars(button){
       if(!IS_TELEGRAM)return;
@@ -383,18 +395,25 @@
         if(typeof TG?.showAlert==='function')TG.showAlert(message);
       }finally{button.disabled=false;button.textContent=original}
     }
-    async function chooseTelegramPayment(button){
-      if(!IS_TELEGRAM||!TG?.showPopup)return;
-      const method=await new Promise(resolve=>TG.showPopup({
-        title:'Escolha como pagar',
-        message:'Acesso por 7 dias. Stars: 41. Pix: loja atual. Compra única, sem renovação; vinculada à conta Telegram. Ao escolher Stars, você aceita os termos completos em /terms. Suporte: /support no bot.',
-        buttons:[{id:'pix',type:'default',text:'Pix'},{id:'stars',type:'default',text:'Telegram Stars'},{id:'cancel',type:'cancel',text:'Cancelar'}]
-      },buttonId=>resolve(buttonId)));
-      if(method==='pix')return TG.openLink(STORE_URL);
-      if(method==='stars')return buyTelegramStars(button);
+    function openTelegramPaymentChoice(button){
+      if(!IS_TELEGRAM)return;
+      document.querySelector('#paymentShade').classList.add('open');
+      document.querySelector('#paymentStarsButton').focus();
     }
-    document.querySelector('#buyStarsButton').addEventListener('click',e=>chooseTelegramPayment(e.currentTarget));
-    document.querySelector('#buyStarsPanelButton').addEventListener('click',e=>chooseTelegramPayment(e.currentTarget));
+    function closeTelegramPaymentChoice(){document.querySelector('#paymentShade').classList.remove('open')}
+    document.querySelector('#buyStarsButton').addEventListener('click',()=>openTelegramPaymentChoice());
+    document.querySelector('#buyStarsPanelButton').addEventListener('click',()=>openTelegramPaymentChoice());
+    document.querySelector('#paymentClose').addEventListener('click',closeTelegramPaymentChoice);
+    document.querySelector('#paymentShade').addEventListener('click',e=>{if(e.target.id==='paymentShade')closeTelegramPaymentChoice()});
+    document.querySelector('#paymentPixButton').addEventListener('click',()=>{
+      closeTelegramPaymentChoice();
+      if(typeof TG?.openLink==='function')TG.openLink(STORE_URL);
+      else window.location.assign(STORE_URL);
+    });
+    document.querySelector('#paymentStarsButton').addEventListener('click',()=>{
+      closeTelegramPaymentChoice();
+      buyTelegramStars(document.querySelector('#buyStarsButton'));
+    });
     if(IS_TELEGRAM){
       document.querySelector('#redeemForm > div strong').textContent='Ativar 7 dias de acesso';
       document.querySelector('#redeemForm > div span').textContent='O código será vinculado à sua conta Telegram e só pode ser resgatado uma vez.';
