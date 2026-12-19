@@ -132,16 +132,21 @@
           <button class="submit" id="useAgain" type="button">Usar de novo ↻</button>
           <button class="account-button secondary" id="pickAnother" type="button">Escolher outro emote</button>
           <a class="account-button buy-link" id="successBuy" href="https://beyond.squareweb.app/?p=bot-de-emote" target="_blank" rel="noopener noreferrer" hidden>Comprar mais acesso ↗</a>
+          <a class="account-button buy-link" id="openGameFF" href="#" hidden>Abrir o Free Fire ↗</a>
+          <a class="account-button buy-link" id="openGameMax" href="#" hidden>Abrir o Free Fire MAX ↗</a>
         </div>
       </div>
     </section>
   </div>
   <div class="toast" id="toast" role="status"></div>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script type="module">
     let activitySdk = null;
 
     const STORE_URL = 'https://beyond.squareweb.app/?p=bot-de-emote';
     const IS_DISCORD_ACTIVITY = /\.discordsays\.com$/i.test(window.location.hostname);
+    const TG = window.Telegram?.WebApp || null;
+    const IS_TELEGRAM = !!(TG && TG.initData);
     const DISCORD_CLIENT_ID = '1435243088930144306'; // ID público da Activity mostrada no Portal
     const WEB_REDIRECT_URI = `${window.location.origin}${window.location.pathname}`;
     const CONTROL_API_URL = 'https://beyond-emote-control.squareweb.app'; // altere se escolher outro subdomínio Square Cloud
@@ -153,12 +158,28 @@
     const grid = document.querySelector('#grid'), filters = document.querySelector('#filters');
     const imageUrl = id => IMAGE_API + encodeURIComponent(id);
     const apiUrl = path => API_BASE + path;
+    function setupGameLinks(){
+      const ff=document.querySelector('#openGameFF'),max=document.querySelector('#openGameMax');
+      const ua=navigator.userAgent||'';
+      const android=/Android/i.test(ua),ios=/iPhone|iPad|iPod/i.test(ua);
+      const links=android?{ff:'freefire://process?action=navigate&ff_pos=Ng%3D%3D',max:'freefiremax://process?action=navigate&ff_pos=Ng%3D%3D'}
+        :ios?{ff:'freefire://process?action=navigate&ff_pos=Ng%3D%3D',max:''}:null;
+      const show=IS_TELEGRAM&&!!links;
+      ff.hidden=!(show&&links.ff);max.hidden=!(show&&links.max);
+      if(!show)return;
+      ff.href=links.ff;max.href=links.max||'#';
+      const open=event=>{event.preventDefault();const url=event.currentTarget.getAttribute('href');
+        try{TG.openLink(url)}catch{location.href=url}};
+      ff.onclick=open;max.onclick=open;
+    }
+
     function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
     function title(e){return e.name_pt || e.name || `Emote ${e.id}`}
     function versionNumber(tag){return Number(String(tag||'').replace(/\D/g,''))||0}
     async function apiRequest(path, options={}){
       const headers = {'Accept':'application/json', ...(options.headers||{})};
-      if (state.accessToken) headers.Authorization = `Bearer ${state.accessToken}`;
+      if (IS_TELEGRAM) headers.Authorization = `tma ${TG.initData}`;
+      else if (state.accessToken) headers.Authorization = `Bearer ${state.accessToken}`;
       if (options.body && !headers['Content-Type']) headers['Content-Type']='application/json';
       const response=await fetch(apiUrl(path),{...options,headers});
       const raw=await response.text();let data;try{data=JSON.parse(raw)}catch{data={error:raw.slice(0,400)}}
@@ -211,6 +232,7 @@
       document.querySelector('#successMsg').textContent=data.message||'Pedido concluído.';
       document.querySelector('#successInfo').textContent=a?(a.paid?'Acesso ativo.':`Restam ${a.free_remaining} de ${a.free_limit} usos grátis nesta semana.`):'';
       document.querySelector('#successBuy').hidden=!(a&&!a.paid&&Number(a.free_remaining)<=0);
+      setupGameLinks();
       document.querySelector('#requestForm').hidden=true;
       document.querySelector('#successView').hidden=false;
       document.querySelector('#useAgain').focus();
@@ -264,7 +286,12 @@
     async function initAuth(){
       const loginButton=document.querySelector('#loginButton');
       try{
-        if(!IS_DISCORD_ACTIVITY){
+        if(IS_TELEGRAM){
+          TG.ready();TG.expand();
+          state.accessToken='telegram';
+          const u=TG.initDataUnsafe?.user;
+          setAccount(u?.first_name?`Conectado como ${u.first_name}`:'Conta Telegram conectada','ok');loginButton.hidden=true;
+        }else if(!IS_DISCORD_ACTIVITY){
           if(new URLSearchParams(location.search).has('error'))throw Error('O login do Discord foi cancelado.');
           const completed=await finishWebLogin();
           if(!state.accessToken&&sessionStorage.getItem('beyondEmoteToken'))state.accessToken=sessionStorage.getItem('beyondEmoteToken');
@@ -278,7 +305,7 @@
         }
         await refreshAccess();
       }catch(error){
-        state.accessToken='';sessionStorage.removeItem('beyondEmoteToken');setAccount(`Não foi possível conectar: ${error.message}`,'bad');showQuota(null);loginButton.hidden=IS_DISCORD_ACTIVITY;
+        state.accessToken='';sessionStorage.removeItem('beyondEmoteToken');setAccount(`Não foi possível conectar: ${error.message}`,'bad');showQuota(null);loginButton.hidden=IS_DISCORD_ACTIVITY||IS_TELEGRAM;
         console.error('Discord authentication:',error);
       }
     }
