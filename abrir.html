@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Abrir o Free Fire</title>
+<meta name="robots" content="noindex">
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--sub:#6e6e73;--accent:#0a84ff}
+@media(prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#f5f5f7;--sub:#98989d}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--text);font:16px/1.5 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
+main{width:min(420px,100%);padding:28px 22px;border-radius:24px;background:var(--card);text-align:center}
+h1{margin:0 0 6px;font-size:22px}
+p{margin:0 0 20px;color:var(--sub);font-size:14px}
+a.btn{display:block;padding:15px;border-radius:14px;background:var(--accent);color:#fff;font-weight:600;text-decoration:none}
+a.alt{display:inline-block;margin-top:16px;color:var(--sub);font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Abrir o Free Fire</h1>
+  <p id="msg">Toque no botão para abrir o jogo.</p>
+  <a class="btn" id="go" href="#">Abrir o jogo</a>
+  <a class="alt" id="alt" href="#" hidden>Não abriu? Toque aqui</a>
+</main>
+<script>
+(function(){
+  var app=new URLSearchParams(location.search).get('app')==='max'?'max':'ff';
+  var ua=navigator.userAgent||'';
+  var android=/Android/i.test(ua),ios=/iPhone|iPad|iPod/i.test(ua);
+  var name=app==='max'?'Free Fire MAX':'Free Fire';
+  var scheme=app==='max'?'freefiremax':'freefire';
+  var pkg=app==='max'?'com.dts.freefiremax':'com.dts.freefireth';
+  var query='process?action=navigate&ff_pos=Ng%3D%3D';
+  var simple=scheme+'://'+query;
+  var intent='intent://'+query+'#Intent;scheme='+scheme+';package='+pkg+';end';
+  var go=document.getElementById('go'),alt=document.getElementById('alt'),msg=document.getElementById('msg');
+  document.getElementById('title').textContent='Abrir o '+name;
+  if(ios&&app==='max'){msg.textContent='O Free Fire MAX não está disponível por aqui no iPhone.';go.hidden=true;return}
+  if(!android&&!ios){msg.textContent='Abra esta página no celular para abrir o jogo.';go.hidden=true;return}
+  var main=android?intent:simple;
+  go.href=main;go.textContent='Abrir o '+name;
+  if(android){alt.href=simple;alt.hidden=false}
+  setTimeout(function(){location.href=main},400);
+})();
+</script>
+</body>
+</html>
