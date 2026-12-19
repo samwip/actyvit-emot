@@ -351,14 +351,14 @@
     document.querySelector('#loginButton').addEventListener('click',()=>startWebLogin().catch(e=>setAccount(`Erro ao iniciar login: ${e.message}`,'bad')));
     async function buyTelegramStars(button){
       if(!IS_TELEGRAM||!TG?.openInvoice)return;
-      const accepted=await new Promise(resolve=>TG.showPopup({
-        title:'Termos de compra',
-        message:'O pacote custa 41 Stars e libera 7 dias de acesso após a confirmação. Compra única, sem renovação automática, vinculada a esta conta Telegram. Para ajuda, use /support no chat do bot. Ao continuar, você confirma que leu e aceita os termos. Termos completos: /terms.',
-        buttons:[{id:'accept',type:'default',text:'Li e aceito'},{id:'cancel',type:'cancel',text:'Cancelar'}]
-      },buttonId=>resolve(buttonId==='accept')));
-      if(!accepted)return;
       const original=button.textContent;button.disabled=true;button.textContent='Preparando Stars…';
       try{
+        const accepted=await new Promise(resolve=>TG.showPopup({
+          title:'Termos de compra',
+          message:'7 dias por 41 Stars. Compra única, sem renovação automática, vinculada a esta conta. O acesso é liberado após a confirmação. Suporte: /support no bot. Ao continuar, você aceita os termos completos em /terms.',
+          buttons:[{id:'accept',type:'default',text:'Li e aceito'},{id:'cancel',type:'cancel',text:'Cancelar'}]
+        },buttonId=>resolve(buttonId==='accept')));
+        if(!accepted)return;
         const data=await apiRequest('/telegram/stars/invoice',{method:'POST',body:JSON.stringify({})});
         TG.openInvoice(data.invoice_url,async status=>{
           if(status==='paid'){
@@ -370,8 +370,10 @@
             if(!state.access?.paid)setAccount('Pagamento recebido. O acesso será atualizado em instantes.','ok');
           }else if(status==='failed')setAccount('Não foi possível concluir o pagamento. Tente novamente.','bad');
         });
-      }catch(error){setAccount(error.message||'Não consegui abrir o pagamento. Tente novamente.','bad')}
-      finally{button.disabled=false;button.textContent=original}
+      }catch(error){
+        console.error('Telegram Stars checkout:',error);
+        setAccount(error.message||'Não consegui abrir o pagamento em Stars. Verifique se o backend foi atualizado e tente novamente.','bad');
+      }finally{button.disabled=false;button.textContent=original}
     }
     async function chooseTelegramPayment(button){
       if(!IS_TELEGRAM||!TG?.showPopup)return;
